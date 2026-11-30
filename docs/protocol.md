@@ -74,7 +74,7 @@ Unknown values fall back to `auto`, so a typo never breaks discovery.
 
 ## Discovery
 
-Connects via `SurgewaveClient.Create(...).BuildAsync()` and surfaces a `Cluster` service with broker metadata. Topic enumeration on the native Surgewave protocol is pending an admin/metadata API on the client SDK — once that lands, topics populate the sidebar the same way the [Kafka plugin](kafka.md) already does via `IAdminClient.GetMetadata`. Until then, enter the call by hand.
+Connects via `SurgewaveClient.Create(...).BuildAsync()` and surfaces a `Cluster` service with broker metadata. Topic enumeration on the native Surgewave protocol is pending an admin/metadata API on the client SDK — once that lands, topics populate the sidebar the same way the [Kafka plugin](kafka.md) already does via `IAdminClient.GetMetadata`. With `?schema-registry=` on the URL, discovery also lists the topics the registry holds a schema for (see [Typed produce](#typed-produce-85)). Any other topic is entered by hand.
 
 ### Entering a call by hand
 
@@ -111,7 +111,24 @@ A consumed record's headers arrive in the envelope as `headers`: `[{ "key", "val
 
 ## Schema Registry (Kafka mode)
 
-When the URL carries `?schema-registry=…` and the consumed message is framed in the Confluent wire format (`0x00` magic byte + 4-byte big-endian schema id + Avro/JSON body), the plugin decodes it on the fly. The envelope's `value` field then carries the JSON projection and an additional `encoding` field tags the schema kind (`"avro"`, …). Schemaless topics, plain UTF-8, and opaque binary keep the original fallback path.
+When the URL carries `?schema-registry=…` and the consumed message is framed in the Confluent wire format (`0x00` magic byte + 4-byte big-endian schema id + Avro/JSON body), the plugin decodes it on the fly. The envelope's `value` field then carries the JSON projection and an additional `encoding` field tags the schema kind (`"avro"` or `"json"`). Schemaless topics, plain UTF-8, and opaque binary keep the original fallback path.
+
+### Typed produce (#85)
+
+With `?schema-registry=` on the URL, produce looks up the topic's subjects (`<topic>-value`, `<topic>-key`) and, when the subject has a schema, encodes the record in the registry's wire format: `0x00`, the 4-byte big-endian schema id, then the body.
+
+| Subject's schema | Body | Value entered as |
+|------------------|------|------------------|
+| Avro | Avro binary | The JSON consume shows: records as objects, enums as their symbol, bytes and fixed as base64, a union as the plain value of a branch (Avro's `{"string": "x"}` works too), logical types as their base value or their text |
+| JSON Schema | The JSON document | JSON; it is not yet checked against the schema's rules (#98) |
+| Protobuf | — | Refused, nothing is produced (#97) |
+| none | UTF-8, as before | Any text |
+
+The key, from the metadata key `key`, is encoded with the key subject's schema the same way; for a string schema the key is the text itself. A value that does not fit the schema is refused with the path that failed (`$.quantity: expected a 32-bit integer.`), and a registry that does not answer refuses the produce rather than sending untyped bytes to a typed topic. The produce result reports `encoding` (`avro`, `json`, `utf-8`) and `schemaId`.
+
+Consume decodes the key as well as the value; `encoding` and `keyEncoding` name the schema kind each was decoded with. Whatever consume shows produces the same record again.
+
+Discovery lists one service per topic the registry holds a subject for, and describes the produce input from the value schema: an Avro record's or a JSON Schema object's fields, with their types, enums, nesting, and which are required.
 
 The wire-format decoder is duplicated from [`Bowire.Protocol.Kafka`](kafka.md) (same `KafkaSchemaRegistry` + `AvroValueToJson` types). Two consumers don't justify a third NuGet package — if a third Kafka-wire plugin shows up, the natural refactor is to lift them into a shared library.
 

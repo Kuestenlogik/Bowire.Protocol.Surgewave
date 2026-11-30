@@ -97,7 +97,7 @@ public class SurgewaveSchemaRegistryDecodeTests
             });
 
         using var registry = new SurgewaveSchemaRegistry(sr.Url);
-        var schema = await registry.TryGetLatestAsync("orders-value");
+        var schema = await registry.TryGetLatestAsync("orders-value", TestContext.Current.CancellationToken);
         Assert.NotNull(schema);
         Assert.Equal(1, schema!.Id);
         Assert.Equal(1, schema.Version);

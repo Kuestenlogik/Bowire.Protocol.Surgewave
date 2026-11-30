@@ -49,16 +49,60 @@ internal sealed class SurgewaveSchemaRegistry : IDisposable
     /// Look up the latest schema registered against <paramref name="subject"/>
     /// (typically <c>&lt;topic&gt;-value</c> / <c>&lt;topic&gt;-key</c>).
     /// Returns <c>null</c> when the subject is missing — schemaless topics are
-    /// common in dev clusters and the caller falls back to raw bytes.
+    /// common in dev clusters and the caller falls back to raw bytes — and
+    /// when the registry cannot be reached.
     /// </summary>
-    public async Task<RegisteredSchema?> TryGetLatestAsync(string subject)
+    public async Task<RegisteredSchema?> TryGetLatestAsync(string subject, CancellationToken ct = default)
+        => (await LookUpLatestAsync(subject, ct).ConfigureAwait(false)).Schema;
+
+    /// <summary>
+    /// Look up the latest schema of <paramref name="subject"/> and say whether
+    /// the registry answered at all. A produce needs the difference: a subject
+    /// the registry does not know is a schemaless topic and goes out as UTF-8,
+    /// while a registry it cannot reach must not turn a typed topic's record
+    /// into untyped bytes (#85).
+    /// </summary>
+    public async Task<(RegisteredSchema? Schema, bool Reachable)> LookUpLatestAsync(string subject, CancellationToken ct = default)
     {
-        if (_bySubject.TryGetValue(subject, out var cached)) return cached;
-        var schema = await FetchAsync($"subjects/{Uri.EscapeDataString(subject)}/versions/latest").ConfigureAwait(false);
+        if (_bySubject.TryGetValue(subject, out var cached)) return (cached, true);
+        var (schema, reachable) = await FetchAsync($"subjects/{Uri.EscapeDataString(subject)}/versions/latest", ct: ct).ConfigureAwait(false);
+        // An unreachable registry is not cached: the next call asks again.
+        if (!reachable) return (null, false);
         _bySubject[subject] = schema;
         if (schema is not null) _byId[schema.Id] = schema;
-        return schema;
+        return (schema, true);
     }
+
+    /// <summary>
+    /// Every subject the registry holds, or <c>null</c> when it cannot be
+    /// reached. Discovery derives the topics with a schema from them
+    /// (<c>&lt;topic&gt;-value</c>, <c>&lt;topic&gt;-key</c>), #85.
+    /// </summary>
+    public async Task<IReadOnlyList<string>?> TryListSubjectsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await _http.GetAsync(new Uri("subjects", UriKind.Relative), ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+            return [.. doc.RootElement.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!)];
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A wire-format payload decoded to JSON, with the schema kind it was
+    /// decoded with (<c>avro</c>, <c>json</c>) for the envelope's
+    /// <c>encoding</c>.
+    /// </summary>
+    public sealed record DecodedPayload(string Json, string Encoding);
 
     /// <summary>
     /// Decode a Confluent wire-format payload (<c>0x00</c> magic + 4-byte
@@ -67,6 +111,13 @@ internal sealed class SurgewaveSchemaRegistry : IDisposable
     /// UTF-8 / opaque binary), so the caller falls back to UTF-8 + base64.
     /// </summary>
     public async Task<string?> TryDecodeAsync(byte[]? payload)
+        => (await TryDecodeWithEncodingAsync(payload).ConfigureAwait(false))?.Json;
+
+    /// <summary>
+    /// <see cref="TryDecodeAsync"/>, plus the schema kind the payload was
+    /// decoded with.
+    /// </summary>
+    public async Task<DecodedPayload?> TryDecodeWithEncodingAsync(byte[]? payload)
     {
         if (payload is null || payload.Length < 5) return null;
         if (payload[0] != 0x00) return null;
@@ -80,30 +131,49 @@ internal sealed class SurgewaveSchemaRegistry : IDisposable
         return schema.SchemaType.ToUpperInvariant() switch
         {
             // JSON Schema payloads carry the JSON document straight after the
-            // prefix; Protobuf isn't decoded yet. Avro is the priority.
-            "JSON" => Encoding.UTF8.GetString(body),
-            "AVRO" or "" => DecodeAvroBody(body, schema.SchemaString),
+            // prefix; Protobuf isn't decoded yet.
+            "JSON" => TryDecodeJsonBody(body) is { } json ? new DecodedPayload(json, "json") : null,
+            "AVRO" or "" => DecodeAvroBody(body, schema.SchemaString) is { } avro ? new DecodedPayload(avro, "avro") : null,
             _ => null,
         };
+    }
+
+    private static string? TryDecodeJsonBody(byte[] body)
+    {
+        var text = BowireSurgewaveProtocol.TryDecodeUtf8(body);
+        if (text is null) return null;
+        try
+        {
+            using var _ = JsonDocument.Parse(text);
+            return text;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private async Task<RegisteredSchema?> TryGetByIdAsync(int schemaId)
     {
         if (_byId.TryGetValue(schemaId, out var cached)) return cached;
-        var schema = await FetchAsync($"schemas/ids/{schemaId}", forcedId: schemaId).ConfigureAwait(false);
-        _byId[schemaId] = schema;
+        var (schema, reachable) = await FetchAsync($"schemas/ids/{schemaId}", forcedId: schemaId).ConfigureAwait(false);
+        if (reachable) _byId[schemaId] = schema;
         return schema;
     }
 
-    private async Task<RegisteredSchema?> FetchAsync(string path, int? forcedId = null)
+    private async Task<(RegisteredSchema? Schema, bool Reachable)> FetchAsync(
+        string path, int? forcedId = null, CancellationToken ct = default)
     {
         try
         {
-            using var response = await _http.GetAsync(new Uri(path, UriKind.Relative)).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return null;
+            using var response = await _http.GetAsync(new Uri(path, UriKind.Relative), ct).ConfigureAwait(false);
+            // 404 is the registry's answer for a subject or id it does not
+            // hold; any other failure says nothing about the schema.
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return (null, true);
+            if (!response.IsSuccessStatusCode) return (null, false);
 
-            await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-            using var doc = await JsonDocument.ParseAsync(stream).ConfigureAwait(false);
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
             var root = doc.RootElement;
 
             var schemaString = root.TryGetProperty("schema", out var s) ? s.GetString() ?? "" : "";
@@ -111,11 +181,11 @@ internal sealed class SurgewaveSchemaRegistry : IDisposable
             var schemaType = root.TryGetProperty("schemaType", out var t) ? t.GetString() ?? "AVRO" : "AVRO";
             var id = forcedId ?? (root.TryGetProperty("id", out var i) ? i.GetInt32() : 0);
             var version = root.TryGetProperty("version", out var v) ? v.GetInt32() : 0;
-            return new RegisteredSchema(id, version, schemaType, schemaString);
+            return (new RegisteredSchema(id, version, schemaType, schemaString), true);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            return null;
+            return (null, false);
         }
     }
 

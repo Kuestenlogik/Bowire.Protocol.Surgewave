@@ -187,7 +187,120 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
             // nothing else. Discovery never crashes the sidebar.
         }
 
+        // #85 - the topics the Schema Registry holds a schema for, each
+        // with a produce whose input is described from the value schema.
+        if (endpoint.Value.SchemaRegistryUrl is { Length: > 0 } registryUrl)
+        {
+            using var registryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            registryCts.CancelAfter(DiscoveryTimeout());
+            services.AddRange(await DiscoverSchemaTopicsAsync(
+                serverUrl, registryUrl, showInternalServices, registryCts.Token).ConfigureAwait(false));
+        }
+
         return services;
+    }
+
+    /// <summary>
+    /// One service per topic that has a <c>&lt;topic&gt;-value</c> or
+    /// <c>&lt;topic&gt;-key</c> subject in the registry (the registry's
+    /// default naming of subjects after topics). The broker's own topic list
+    /// is not reachable through the client SDK yet, so these are the topics
+    /// discovery can name; any other is entered by hand (#87).
+    /// </summary>
+    private static async Task<List<BowireServiceInfo>> DiscoverSchemaTopicsAsync(
+        string serverUrl, string registryUrl, bool showInternalServices, CancellationToken ct)
+    {
+        using var registry = new SurgewaveSchemaRegistry(registryUrl);
+        var subjects = await registry.TryListSubjectsAsync(ct).ConfigureAwait(false);
+        if (subjects is null) return [];
+
+        var topics = subjects
+            .Select(TopicOfSubject)
+            .OfType<string>()
+            .Where(t => showInternalServices || !t.StartsWith('_'))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+
+        var services = new List<BowireServiceInfo>();
+        foreach (var topic in topics)
+        {
+            var valueSchema = await registry.TryGetLatestAsync(topic + "-value", ct).ConfigureAwait(false);
+            var keySchema = await registry.TryGetLatestAsync(topic + "-key", ct).ConfigureAwait(false);
+            services.Add(BuildSchemaTopicService(serverUrl, topic, valueSchema, keySchema));
+        }
+        return services;
+    }
+
+    private static string? TopicOfSubject(string subject)
+    {
+        foreach (var suffix in (string[])["-value", "-key"])
+        {
+            if (subject.Length > suffix.Length && subject.EndsWith(suffix, StringComparison.Ordinal))
+                return subject[..^suffix.Length];
+        }
+        return null;
+    }
+
+    private static string DescribeSchema(SurgewaveSchemaRegistry.RegisteredSchema? schema)
+        => schema is null
+            ? "none (UTF-8)"
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{SurgewaveSchemaEncoder.EncodingOf(schema)} v{schema.Version} (schema id {schema.Id})");
+
+    /// <summary>
+    /// The service of a topic the registry has a schema for: consume, and a
+    /// produce whose input is the value schema's fields.
+    /// </summary>
+    internal static BowireServiceInfo BuildSchemaTopicService(
+        string serverUrl, string topic,
+        SurgewaveSchemaRegistry.RegisteredSchema? valueSchema,
+        SurgewaveSchemaRegistry.RegisteredSchema? keySchema)
+    {
+        var description = $"Topic '{topic}' — value: {DescribeSchema(valueSchema)}, key: {DescribeSchema(keySchema)}.";
+        var input = (valueSchema is null ? null : SurgewaveSchemaFields.Describe(valueSchema))
+            ?? new BowireMessageInfo("SurgewaveProduceValue", "surgewave.ProduceValue", []);
+
+        var produce = new BowireMethodInfo(
+            Name: ProduceMethodName,
+            FullName: $"surgewave/{topic}/{ProduceMethodName}",
+            ClientStreaming: false,
+            ServerStreaming: false,
+            InputType: input,
+            OutputType: new BowireMessageInfo("SurgewaveProduceResult", "surgewave.ProduceResult",
+            [
+                new BowireFieldInfo("topic", 1, "string", "LABEL_OPTIONAL", false, false, null, null),
+                new BowireFieldInfo("partition", 2, "int32", "LABEL_OPTIONAL", false, false, null, null),
+                new BowireFieldInfo("offset", 3, "int64", "LABEL_OPTIONAL", false, false, null, null),
+                new BowireFieldInfo("bytes", 4, "int32", "LABEL_OPTIONAL", false, false, null, null),
+                new BowireFieldInfo("encoding", 5, "string", "LABEL_OPTIONAL", false, false, null, null),
+                new BowireFieldInfo("schemaId", 6, "int32", "LABEL_OPTIONAL", false, false, null, null),
+            ]),
+            MethodType: "Unary")
+        {
+            Summary = "Produce to " + topic,
+            Description = $"Publish one record to '{topic}'. The value is encoded with the subject's schema " +
+                          $"({DescribeSchema(valueSchema)}); the key, from the metadata key 'key', with " +
+                          $"{DescribeSchema(keySchema)}. Set the partition through the metadata key 'partition'.",
+        };
+        var consume = new BowireMethodInfo(
+            Name: ConsumeMethodName,
+            FullName: $"surgewave/{topic}/{ConsumeMethodName}",
+            ClientStreaming: false,
+            ServerStreaming: true,
+            InputType: new BowireMessageInfo("SurgewaveConsumeRequest", "surgewave.ConsumeRequest", []),
+            OutputType: new BowireMessageInfo("SurgewaveMessage", "surgewave.Message", []),
+            MethodType: "ServerStreaming")
+        {
+            Summary = "Consume " + topic,
+            Description = description,
+        };
+
+        return new BowireServiceInfo(topic, "surgewave", [consume, produce])
+        {
+            Source = "surgewave",
+            OriginUrl = serverUrl,
+            Description = description,
+        };
     }
 
     /// <summary>
@@ -267,12 +380,32 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
         var key = sanitisedMetadata?.TryGetValue("key", out var k) == true ? k : null;
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        // #85 - with a Schema Registry on the URL, a topic whose subject has
+        // a schema gets its value (and key) encoded in the registry's wire
+        // format; without one, or for a subject the registry does not hold,
+        // the record goes out as UTF-8 as before.
+        EncodedRecord record;
+        try
+        {
+            record = await EncodeRecordAsync(endpoint.Value.SchemaRegistryUrl, service, payload, key, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FormatException or NotSupportedException or InvalidOperationException
+                                       or Avro.AvroException)
+        {
+            sw.Stop();
+            return new InvokeResult(
+                null, sw.ElapsedMilliseconds,
+                "Error: " + ex.Message,
+                new Dictionary<string, string>());
+        }
+
         await using var client = await BuildSurgewaveClientAsync(endpoint.Value, metadata, ct);
-        var producer = client.CreateProducer<string?, byte[]>();
+        var producer = client.CreateProducer<byte[]?, byte[]>();
 
         try
         {
-            var valueBytes = Encoding.UTF8.GetBytes(payload);
+            var valueBytes = record.Value;
             // #86 - the rest of the metadata goes out as record headers.
             var headers = SurgewaveRecordHeaders.FromMetadata(sanitisedMetadata);
             ProduceResult result;
@@ -280,11 +413,11 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
                 int.TryParse(partitionStr, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var partition))
             {
-                result = await producer.ProduceAsync(service, partition, key, valueBytes, headers, ct);
+                result = await producer.ProduceAsync(service, partition, record.Key, valueBytes, headers, ct);
             }
             else
             {
-                result = await producer.ProduceAsync(service, key, valueBytes, headers, ct);
+                result = await producer.ProduceAsync(service, record.Key, valueBytes, headers, ct);
             }
             sw.Stop();
 
@@ -293,14 +426,19 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
                 ["topic"] = result.Topic,
                 ["partition"] = result.Partition.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["offset"] = result.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["encoding"] = record.Encoding,
             };
+            if (record.SchemaId is { } schemaId)
+                responseMeta["schemaId"] = schemaId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return new InvokeResult(
                 JsonSerializer.Serialize(new
                 {
                     topic = result.Topic,
                     partition = result.Partition,
                     offset = result.Offset,
-                    bytes = Encoding.UTF8.GetByteCount(payload),
+                    bytes = valueBytes.Length,
+                    encoding = record.Encoding,
+                    schemaId = record.SchemaId,
                 }),
                 sw.ElapsedMilliseconds,
                 "OK",
@@ -314,6 +452,48 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
                 "Error: " + ex.Message,
                 new Dictionary<string, string>());
         }
+    }
+
+    /// <summary>A produce's key and value as they go on the wire.</summary>
+    private sealed record EncodedRecord(byte[]? Key, byte[] Value, string Encoding, int? SchemaId);
+
+    /// <summary>
+    /// Encode a produce's value and key with the subjects' schemas
+    /// (<c>&lt;topic&gt;-value</c>, <c>&lt;topic&gt;-key</c>) when the URL
+    /// names a Schema Registry and the subject has one; UTF-8 otherwise.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The registry did not answer.</exception>
+    private static async Task<EncodedRecord> EncodeRecordAsync(
+        string? registryUrl, string topic, string value, string? key, CancellationToken ct)
+    {
+        var keyBytes = key is null ? null : Encoding.UTF8.GetBytes(key);
+        if (registryUrl is not { Length: > 0 })
+            return new EncodedRecord(keyBytes, Encoding.UTF8.GetBytes(value), SurgewaveSchemaEncoder.Utf8Encoding, null);
+
+        using var registry = new SurgewaveSchemaRegistry(registryUrl);
+        var valueSchema = await LookUpForProduceAsync(registry, topic + "-value", ct).ConfigureAwait(false);
+        if (key is not null)
+        {
+            var keySchema = await LookUpForProduceAsync(registry, topic + "-key", ct).ConfigureAwait(false);
+            if (keySchema is not null) keyBytes = SurgewaveSchemaEncoder.Encode(keySchema, key, isKey: true);
+        }
+
+        return valueSchema is null
+            ? new EncodedRecord(keyBytes, Encoding.UTF8.GetBytes(value), SurgewaveSchemaEncoder.Utf8Encoding, null)
+            : new EncodedRecord(keyBytes, SurgewaveSchemaEncoder.Encode(valueSchema, value),
+                SurgewaveSchemaEncoder.EncodingOf(valueSchema), valueSchema.Id);
+    }
+
+    private static async Task<SurgewaveSchemaRegistry.RegisteredSchema?> LookUpForProduceAsync(
+        SurgewaveSchemaRegistry registry, string subject, CancellationToken ct)
+    {
+        var (schema, reachable) = await registry.LookUpLatestAsync(subject, ct).ConfigureAwait(false);
+        // Sending UTF-8 to a typed topic because the registry was down would
+        // put a record there no consumer of the topic can read.
+        if (!reachable)
+            throw new InvalidOperationException(
+                $"The Schema Registry at {registry.Url} did not answer for subject '{subject}'; nothing was produced.");
+        return schema;
     }
 
     /// <inheritdoc />
@@ -425,13 +605,26 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
         string? valueText = TryDecodeUtf8(valueBytes);
         string? encoding = null;
 
+        string? keyEncoding = null;
         if (registry is not null)
         {
-            var decoded = await registry.TryDecodeAsync(valueBytes).ConfigureAwait(false);
+            // #96 - the encoding is the kind of the schema the payload was
+            // decoded with, not always "avro".
+            var decoded = await registry.TryDecodeWithEncodingAsync(valueBytes).ConfigureAwait(false);
             if (decoded is not null)
             {
-                valueText = decoded;
-                encoding = "avro";
+                valueText = decoded.Json;
+                encoding = decoded.Encoding;
+            }
+
+            // #85 - a key produced with the key subject's schema decodes too.
+            var decodedKey = await registry.TryDecodeWithEncodingAsync(keyBytes).ConfigureAwait(false);
+            if (decodedKey is not null)
+            {
+                // A key is entered as text, so a string key is shown as the
+                // text it was produced from, not as a quoted JSON string.
+                keyText = UnquoteJsonString(decodedKey.Json);
+                keyEncoding = decodedKey.Encoding;
             }
         }
 
@@ -447,10 +640,17 @@ public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntr
             valueBase64 = Convert.ToBase64String(valueBytes),
             bytes = valueBytes.Length,
             encoding,
+            keyEncoding,
             // #86 - what a produce sends as headers is shown when consumed.
             headers = SurgewaveRecordHeaders.ToEnvelope(result.Headers),
         };
         return JsonSerializer.Serialize(envelope);
+    }
+
+    private static string UnquoteJsonString(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString()! : json;
     }
 
     internal static string? TryDecodeUtf8(byte[]? bytes)

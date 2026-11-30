@@ -33,7 +33,9 @@ Unknown values fall back to `auto` so a typo doesn't break discovery.
 
 ## Schema Registry (Kafka mode)
 
-When the URL carries `?schema-registry=…` and the consumed message body is framed in the Confluent wire format (`0x00` magic byte + 4-byte big-endian schema id + Avro/JSON body), the plugin decodes it on the fly and the consume envelope's `value` field carries the JSON projection. An additional `encoding` field tags the schema kind (`"avro"`, …). Schemaless topics, plain UTF-8 / opaque binary stay in the original fallback path.
+When the URL carries `?schema-registry=…` and the consumed message body is framed in the Confluent wire format (`0x00` magic byte + 4-byte big-endian schema id + Avro/JSON body), the plugin decodes it on the fly and the consume envelope's `value` field carries the JSON projection. An additional `encoding` field tags the schema kind (`"avro"` or `"json"`). Schemaless topics, plain UTF-8 / opaque binary stay in the original fallback path.
+
+Produce is typed too: when the topic's `<topic>-value` (or `-key`) subject has an Avro or JSON Schema, the record goes out in the same wire format, and discovery lists the registry's topics with the produce input described from the value schema. Protobuf subjects are refused for now (#97). See [docs/protocol.md](docs/protocol.md#typed-produce-85).
 
 The wire-format decoder is duplicated from [`Bowire.Protocol.Kafka`](https://github.com/Kuestenlogik/Bowire.Protocol.Kafka) (same `KafkaSchemaRegistry` + `AvroValueToJson` types). Two consumers don't justify a third NuGet package — if a third Kafka-wire plugin shows up, the natural refactor is to lift them into a shared library.
 
