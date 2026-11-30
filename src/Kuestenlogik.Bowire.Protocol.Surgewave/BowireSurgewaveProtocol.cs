@@ -42,8 +42,11 @@ namespace Kuestenlogik.Bowire.Protocol.Surgewave;
 /// so the native-protocol framing round-trips as captured.
 /// </para>
 /// </remarks>
-public sealed class BowireSurgewaveProtocol : IBowireProtocol
+public sealed class BowireSurgewaveProtocol : IBowireProtocol, IBowireManualEntry
 {
+    /// <inheritdoc />
+    public BowireManualEntryForm DescribeManualEntry() => SurgewaveManualEntry.Form;
+
     /// <summary>Method name of the streaming consume operation.</summary>
     public const string ConsumeMethodName = "consume";
 

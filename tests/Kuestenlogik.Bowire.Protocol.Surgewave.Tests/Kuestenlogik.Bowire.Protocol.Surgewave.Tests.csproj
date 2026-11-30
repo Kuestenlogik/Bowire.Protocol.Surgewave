@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Kuestenlogik.Bowire" />
+    <PackageReference Include="Kuestenlogik.Bowire.ManualEntry" />
     <PackageReference Include="Kuestenlogik.Surgewave.Client" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="Kuestenlogik.Surgewave.Hosting" />

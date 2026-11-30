@@ -74,7 +74,18 @@ Unknown values fall back to `auto`, so a typo never breaks discovery.
 
 ## Discovery
 
-Connects via `SurgewaveClient.Create(...).BuildAsync()` and surfaces a `Cluster` service with broker metadata. Topic enumeration on the native Surgewave protocol is pending an admin/metadata API on the client SDK — once that lands, topics populate the sidebar the same way the [Kafka plugin](kafka.md) already does via `IAdminClient.GetMetadata`. Until then, type the topic name into the workbench's method dropdown.
+Connects via `SurgewaveClient.Create(...).BuildAsync()` and surfaces a `Cluster` service with broker metadata. Topic enumeration on the native Surgewave protocol is pending an admin/metadata API on the client SDK — once that lands, topics populate the sidebar the same way the [Kafka plugin](kafka.md) already does via `IAdminClient.GetMetadata`. Until then, enter the call by hand.
+
+### Entering a call by hand
+
+The plugin describes its hand-entry form (`IBowireManualEntry`), so Compose renders a form for it and the freeform form offers only its method types:
+
+| Call kind | Method type | `service` / `method` |
+|-----------|-------------|----------------------|
+| `produce` | Unary | `{topic}` / `produce` |
+| `consume` | ServerStreaming | `{topic}` / `consume` |
+
+The fields are `topic` (required, feeds the templates), and `key` and `partition` (produce only, sent as the call's metadata, where `produce` reads them).
 
 ### Settings
 
