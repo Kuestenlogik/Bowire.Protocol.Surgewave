@@ -35,7 +35,7 @@
     <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Hosting" Version="0.6.0" />
     <!-- The registry's schema-type handlers, without which it registers no
          schema at all; the shipped registry host adds the same three. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Avro" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Avro" Version="0.7.3" />
     <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Json" Version="0.7.3" />
     <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Protobuf" Version="0.6.0" />
 
