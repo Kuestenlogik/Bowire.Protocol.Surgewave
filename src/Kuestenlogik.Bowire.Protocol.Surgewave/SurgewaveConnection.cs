@@ -57,15 +57,26 @@ internal static class SurgewaveConnection
     /// observability tap doesn't go through either wire format.
     /// Returns <c>null</c> when the URL doesn't look like a Surgewave address.
     /// </summary>
+    /// <remarks>
+    /// #110 - every bootstrap entry must be <c>host[:port]</c>: a host name,
+    /// an IPv4 address or a bracketed IPv6 address, and a port that is a
+    /// number. A local path (<c>C:/docs/api.yaml</c>, <c>./api.yaml</c>) is
+    /// not a broker: its drive letter used to read as the host <c>C</c> on
+    /// port 9092, so every workbench started on a local document listed a
+    /// phantom broker. Without the scheme, a file or directory that exists
+    /// is not a broker either (<c>api.yaml</c> would pass as a host name).
+    /// </remarks>
     public static Endpoint? TryParse(string? serverUrl)
     {
         if (string.IsNullOrWhiteSpace(serverUrl)) return null;
 
-        var trimmed = serverUrl.TrimStart();
+        var trimmed = serverUrl.Trim();
         if (trimmed.StartsWith("surgewave://", StringComparison.OrdinalIgnoreCase))
             trimmed = trimmed["surgewave://".Length..];
         else if (trimmed.Contains("://", StringComparison.Ordinal))
             return null; // some other scheme — not Surgewave.
+        else if (File.Exists(trimmed) || Directory.Exists(trimmed))
+            return null; // a local document, not a broker.
 
         // Pull the query string off before splitting hosts so a comma
         // in a future query value can't break the bootstrap parser.
@@ -98,14 +109,16 @@ internal static class SurgewaveConnection
             var host = part;
             var port = DefaultPort;
             var colon = part.LastIndexOf(':');
-            if (colon > 0)
+            if (colon > 0 && !part.EndsWith(']'))
             {
                 host = part[..colon];
-                var portStr = part[(colon + 1)..];
-                if (int.TryParse(portStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-                    port = parsed;
+                if (!int.TryParse(part[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out port)
+                    || port is < 1 or > 65535)
+                {
+                    return null;
+                }
             }
-            if (string.IsNullOrEmpty(host)) continue;
+            if (!IsHost(host)) return null;
             normalised.Add(host + ":" + port.ToString(CultureInfo.InvariantCulture));
         }
         if (normalised.Count == 0) return null;
@@ -114,6 +127,30 @@ internal static class SurgewaveConnection
             string.Join(",", normalised),
             Protocol: protocol,
             SchemaRegistryUrl: schemaRegistry);
+    }
+
+    /// <summary>
+    /// A host name (letters, digits, <c>-</c>, <c>_</c>, dot-separated labels),
+    /// an IPv4 address or a bracketed IPv6 address.
+    /// </summary>
+    private static bool IsHost(string host)
+    {
+        if (host.Length is 0 or > 253) return false;
+        if (host[0] == '[')
+        {
+            return host[^1] == ']'
+                && System.Net.IPAddress.TryParse(host[1..^1], out var v6)
+                && v6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        }
+        foreach (var label in host.Split('.'))
+        {
+            if (label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-') return false;
+            foreach (var c in label)
+            {
+                if (!char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_') return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>
