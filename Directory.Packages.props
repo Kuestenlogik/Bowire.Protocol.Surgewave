@@ -27,7 +27,7 @@
          broker: builder.AddSurgewave() runs an in-process broker and
          AddSurgewaveProducerForEmbeddedBroker wires a producer to it, so
          the sample needs no docker. Pulls Broker + Client transitively. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Hosting" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Hosting" Version="0.7.3" />
     <!-- Test-only: Surgewave's own Schema Registry, in process, which the
          typed-produce tests (#85) register their schemas with and the plugin
          reads them from over the Confluent-compatible REST API. Same
