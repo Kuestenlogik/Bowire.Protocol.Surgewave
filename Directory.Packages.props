@@ -5,11 +5,11 @@
   <ItemGroup>
     <!-- Bowire contract package (IBowireProtocol + IBowireMockEmitter
          under Kuestenlogik.Bowire.Mocking since Bowire v0.2). -->
-    <PackageVersion Include="Kuestenlogik.Bowire" Version="2.14.0" />
+    <PackageVersion Include="Kuestenlogik.Bowire" Version="2.16.0" />
     <!-- Test-only: the host side of the hand-entry forms (#87), so a test
          reads the plugin's form the way a Bowire host serves it, after
          the host's check. Same release as Kuestenlogik.Bowire. -->
-    <PackageVersion Include="Kuestenlogik.Bowire.ManualEntry" Version="2.14.0" />
+    <PackageVersion Include="Kuestenlogik.Bowire.ManualEntry" Version="2.16.0" />
 
     <!-- Surgewave SDK (client + in-process broker) — the native
          Surgewave stack, kept in lockstep at the same release. Resolves
