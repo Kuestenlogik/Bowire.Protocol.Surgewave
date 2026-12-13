@@ -32,7 +32,7 @@
          typed-produce tests (#85) register their schemas with and the plugin
          reads them from over the Confluent-compatible REST API. Same
          release as the other Surgewave packages. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Hosting" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Hosting" Version="0.7.3" />
     <!-- The registry's schema-type handlers, without which it registers no
          schema at all; the shipped registry host adds the same three. -->
     <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Avro" Version="0.7.3" />
