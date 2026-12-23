@@ -17,27 +17,27 @@
          `dotnet pack` in the Surgewave repo once); from nuget.org for
          release builds. The Broker package backs the sample's embedded
          `surgewave://embedded` tap (AddSurgewaveBroker). -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Client" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Client" Version="0.8.0" />
     <!-- The client's Kafka wire transport, which ?protocol=kafka and the
          Kafka fallback of auto need (#88). Surgewave's own implementation
          of the Kafka protocol, not a Confluent library. Same release as
          the client. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Client.Kafka" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Client.Kafka" Version="0.8.0" />
     <!-- Surgewave.Hosting backs the sample's self-contained embedded
          broker: builder.AddSurgewave() runs an in-process broker and
          AddSurgewaveProducerForEmbeddedBroker wires a producer to it, so
          the sample needs no docker. Pulls Broker + Client transitively. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Hosting" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Hosting" Version="0.8.0" />
     <!-- Test-only: Surgewave's own Schema Registry, in process, which the
          typed-produce tests (#85) register their schemas with and the plugin
          reads them from over the Confluent-compatible REST API. Same
          release as the other Surgewave packages. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Hosting" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Hosting" Version="0.8.0" />
     <!-- The registry's schema-type handlers, without which it registers no
          schema at all; the shipped registry host adds the same three. -->
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Avro" Version="0.7.3" />
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Json" Version="0.7.3" />
-    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Protobuf" Version="0.6.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Avro" Version="0.8.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Json" Version="0.8.0" />
+    <PackageVersion Include="Kuestenlogik.Surgewave.Schema.Registry.Handlers.Protobuf" Version="0.8.0" />
 
     <!-- Apache Avro — decodes Confluent wire-format payloads (5-byte magic +
          schema id + Avro body) in the browser. The schema itself is fetched
